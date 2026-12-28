@@ -185,10 +185,15 @@ class AuthService:
         last_name = strava_data.get("lastname", "")
         
         # Buscar usuario existente
-        existing_user = db.query(User).filter_by(strava_id=strava_id).first()
+        existing_user = (
+            db.query(User).filter_by(strava_id=strava_id).first()
+            # Atleta creado al cargar carreras desde un archivo
+            or db.query(User).filter_by(strava_id=0).first()
+        )
         
         if existing_user:
             # Actualizar tokens
+            existing_user.strava_id = strava_id
             existing_user.strava_access_token = tokens.get("access_token")
             existing_user.strava_refresh_token = tokens.get("refresh_token")
             existing_user.strava_token_expires_at = datetime.utcnow() + timedelta(

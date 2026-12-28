@@ -37,15 +37,16 @@ function svg(tag, attributes = {}, ...children) {
 
 // --- Servidor ---
 async function api(method, path, body) {
+  const file = body instanceof Blob;
   let response;
   try {
     response = await fetch(API + path, {
       method,
       headers: {
-        ...(body && { "Content-Type": "application/json" }),
+        ...(body && { "Content-Type": file ? "application/octet-stream" : "application/json" }),
         ...(ownerToken && { Authorization: `Bearer ${ownerToken}` }),
       },
-      body: body && JSON.stringify(body),
+      body: file ? body : body && JSON.stringify(body),
     });
   } catch {
     throw new Error("No se puede conectar con el servidor. Inténtalo en un minuto.");
@@ -85,7 +86,7 @@ async function change(button, success, action) {
     if (result === null) throw new Error("Ese elemento ya no existe. Recarga la página.");
     cache = new Map();
     await render();
-    notify(result.status === "partial" ? result.message : success);
+    notify(typeof success === "function" ? success(result) : result.status === "partial" ? result.message : success);
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -144,7 +145,7 @@ const table = (headers, rows) =>
 
 const activitiesTable = (activities) =>
   table(["Fecha", "Nombre", "Distancia", "Tiempo", "Ritmo"],
-    activities.map((a) => [date(a.start_date_local), a.name, km(a.distance), clock(a.duration), speedOrPace(a)]));
+    activities.map((a) => [date(a.start_date_local), `${a.private ? "🔒 " : ""}${a.name}`, km(a.distance), clock(a.duration), speedOrPace(a)]));
 
 function weeklyChart(runs) {
   const totals = new Map();
@@ -208,7 +209,7 @@ function weeklyChart(runs) {
 }
 
 // --- Secciones ---
-const activitiesPath = () => `/activities/user/${athlete.id}?limit=1000`;
+const activitiesPath = () => `/activities/user/${athlete.id}?limit=5000`;
 
 async function dashboard() {
   const runs = (await read(activitiesPath()) ?? []).filter((a) => a.activity_type.toLowerCase() === "run");
@@ -281,13 +282,19 @@ async function trainingPlan() {
 
 async function activityHistory() {
   const title = h("h1", {}, "📋 Historial de actividades");
-  const activities = await read(activitiesPath()) ?? [];
+  // La dueña ve también las ocultas, para poder mostrarlas otra vez
+  const activities = await read(ownerToken ? "/activities/?limit=5000" : activitiesPath()) ?? [];
   if (!activities.length) return [title, info("Todavía no hay actividades para mostrar.")];
 
+  const label = (a) => `${a.private ? "🔒 " : ""}${a.name}`;
   const detail = h("div", {});
   const show = (a) => detail.replaceChildren(
     h("div", { class: "panel", style: { marginTop: "1rem" } },
-      h("div", { class: "title" }, a.name), h("div", { class: "date" }, date(a.start_date_local))),
+      h("div", { class: "title" }, label(a)), h("div", { class: "date" }, date(a.start_date_local)),
+      ownerToken && h("div", { class: "actions" }, actionButton(
+        a.private ? "👁️ Mostrar a los visitantes" : "🔒 Ocultar a los visitantes",
+        a.private ? "Los visitantes ya pueden verla." : "Los visitantes ya no la ven.",
+        () => api("PUT", `/activities/${a.id}`, { private: !a.private })))),
     cards([
       ["Distancia", km(a.distance)],
       ["Tiempo", clock(a.duration)],
@@ -299,7 +306,7 @@ async function activityHistory() {
     title,
     h("label", {}, "🔎 Selecciona una actividad",
       h("select", { onchange: (e) => show(activities[e.target.value]) },
-        activities.map((a, i) => h("option", { value: i }, `${date(a.start_date_local)} | ${a.name}`)))),
+        activities.map((a, i) => h("option", { value: i }, `${date(a.start_date_local)} | ${label(a)}`)))),
     detail,
     h("h2", {}, "📚 Todas"),
     activitiesTable(activities),
@@ -369,6 +376,95 @@ const SECTIONS = {
   zapatillas: ["👟 Zapatillas", shoes],
 };
 
+// --- Cargar carreras desde archivos de Strava ---
+const STRAVA_CSV = /(^|\/)activities\.csv$/i;
+
+// Saca activities.csv del ZIP sin subir el resto (fotos, mapas...), que puede ocupar mucho.
+async function csvFromZip(file) {
+  const bytes = async (start, end) => new DataView(await file.slice(start, end).arrayBuffer());
+  const broken = () => new Error("No se puede abrir el ZIP. Descomprímelo y elige el archivo activities.csv.");
+
+  const tail = await bytes(Math.max(0, file.size - 65557), file.size);
+  let end = tail.byteLength - 22;
+  while (end >= 0 && tail.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw broken();
+  const listStart = tail.getUint32(end + 16, true);
+  const list = await bytes(listStart, listStart + tail.getUint32(end + 12, true));
+
+  for (let at = 0; at + 46 <= list.byteLength && list.getUint32(at, true) === 0x02014b50;) {
+    const nameLength = list.getUint16(at + 28, true);
+    const name = new TextDecoder().decode(new Uint8Array(list.buffer, at + 46, nameLength));
+    if (STRAVA_CSV.test(name)) {
+      const method = list.getUint16(at + 10, true);
+      const size = list.getUint32(at + 20, true);
+      const offset = list.getUint32(at + 42, true);
+      const header = await bytes(offset, offset + 30);
+      if (header.byteLength < 30 || ![0, 8].includes(method)) throw broken();
+      const start = offset + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+      const data = file.slice(start, start + size);
+      if (method === 0) return data;
+      return new Response(data.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob().catch(() => { throw broken(); });
+    }
+    at += 46 + nameLength + list.getUint16(at + 30, true) + list.getUint16(at + 32, true);
+  }
+  throw new Error("El ZIP no contiene activities.csv. Usa el que envía Strava por correo.");
+}
+
+async function importFile(file) {
+  const zip = /\.zip$/i.test(file.name);
+  const content = zip ? await csvFromZip(file) : file;
+  const compressed = await new Response(content.stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  if (compressed.size > 4_000_000) throw new Error("El archivo es demasiado grande.");
+  const query = new URLSearchParams({
+    username: athlete?.username ?? ATHLETE,
+    filename: zip ? "activities.csv" : file.name,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid",
+  });
+  return api("POST", `/sync/import?${query}`, compressed);
+}
+
+async function importFiles(files) {
+  const total = { runs: 0, others: 0, existing: 0, failed: 0, errors: [] };
+  for (const file of files) {
+    try {
+      const result = await importFile(file);
+      for (const key of ["runs", "others", "existing", "failed"]) total[key] += result[key];
+    } catch (error) {
+      total.errors.push(files.length > 1 ? `${file.name}: ${error.message}` : error.message);
+      if (!ownerToken) break;
+    }
+  }
+  if (total.errors.length === files.length) throw new Error(total.errors.join(" "));
+  athlete = null; // Puede que se acabe de crear
+  return total;
+}
+
+function importSummary({ runs, others, existing, failed, errors }) {
+  return [
+    `Carreras nuevas: ${number(runs)}.`,
+    others && `Otras actividades nuevas: ${number(others)}.`,
+    existing && `Ya estaban: ${number(existing)}.`,
+    failed && `No se han podido leer: ${number(failed)}.`,
+    ...errors,
+  ].filter(Boolean).join(" ");
+}
+
+function importForm() {
+  return h("details", { open: !athlete },
+    h("summary", {}, "📥 Añadir carreras"),
+    h("form", {
+      onsubmit: (event) => {
+        event.preventDefault();
+        const files = [...event.target.files.files];
+        change(event.submitter, importSummary, () => importFiles(files));
+      },
+    },
+    h("label", {}, "Archivos de Strava (el ZIP completo o carreras sueltas)",
+      h("input", { type: "file", name: "files", multiple: true, required: true, accept: ".zip,.csv,.fit,.gpx,.tcx,.gz" })),
+    h("p", { class: "caption" }, "Se verán en la web, también las que en Strava sean «Solo tú», porque el archivo no lo indica. Puedes ocultarlas en Actividades."),
+    h("button", { class: "primary" }, "Añadir")));
+}
+
 // --- Dueña ---
 function renderOwner() {
   if (!ownerToken) {
@@ -396,6 +492,15 @@ function renderOwner() {
     return;
   }
   $("owner").replaceChildren(
+    importForm(),
+    h("details", {},
+      h("summary", {}, "🔗 Conexión directa (Strava de pago)"),
+      h("div", { class: "actions" }, ...stravaButtons())),
+    h("button", { type: "button", onclick: () => { setOwnerToken(null); render(); } }, "🚪 Salir"));
+}
+
+function stravaButtons() {
+  return [
     ...(athlete ? [actionButton("🔄 Sincronizar Strava", "¡Datos actualizados!",
       () => api("POST", `/sync/activities?user_id=${athlete.id}&per_page=200`))] : []),
     h("button", {
@@ -407,8 +512,8 @@ function renderOwner() {
           notify(error.message, true);
         }
       },
-    }, "🔗 Conectar con Strava"),
-    h("button", { type: "button", onclick: () => { setOwnerToken(null); render(); } }, "🚪 Salir"));
+    }, "Conectar con Strava"),
+  ];
 }
 
 // --- Pintar la página ---
@@ -429,7 +534,7 @@ async function render() {
         h("a", { href: `#${id}`, ...(id === key && { "aria-current": "page" }) }, label)));
       content = await SECTIONS[key][1]();
     } else {
-      content = [info("Todavía no hay ningún atleta. Si la app es tuya, entra en «Soy la dueña» y conecta tu cuenta de Strava.")];
+      content = [info("Todavía no hay ningún atleta. Si la app es tuya, entra en «Soy la dueña» y añade tus carreras.")];
     }
   } catch (error) {
     content = [

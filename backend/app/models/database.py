@@ -98,6 +98,11 @@ class Activity(Base):
     user = relationship("User", back_populates="activities")
     gear_rel = relationship("Gear", back_populates="activities")
     
+    @property
+    def private(self) -> bool:
+        """Oculta para los visitantes."""
+        return bool((self.raw_data or {}).get("private"))
+    
     def __repr__(self):
         return f"<Activity {self.name} - {self.start_date}>"
 

@@ -37,7 +37,7 @@ async def create_activity(activity: ActivityCreate, db: Session = Depends(get_db
 @router.get("/", response_model=list[ActivityResponse], dependencies=[Depends(require_owner)])
 async def get_activities(
     skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(100, ge=1, le=5000),
     db: Session = Depends(get_db)
 ):
     """
@@ -85,7 +85,7 @@ async def get_activity_by_strava_id(strava_id: int, db: Session = Depends(get_db
 async def get_user_activities(
     user_id: int,
     skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(100, ge=1, le=5000),
     activity_type: str = Query(None),
     db: Session = Depends(get_db)
 ):

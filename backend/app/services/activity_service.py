@@ -90,7 +90,7 @@ class ActivityService:
         
         return [
             a for a in query.order_by(Activity.start_date.desc()).all()
-            if not (a.raw_data or {}).get("private")
+            if not a.private
         ]
 
     @staticmethod
@@ -104,6 +104,11 @@ class ActivityService:
         db_activity = ActivityService.get_activity(db, activity_id)
         if not db_activity:
             return None
+        
+        # Oculta la actividad a los visitantes, igual que las "Solo tú" de Strava
+        private = activity_data.pop("private", None)
+        if private is not None:
+            db_activity.raw_data = {**(db_activity.raw_data or {}), "private": bool(private)}
         
         activity_data['updated_at'] = datetime.utcnow()
         

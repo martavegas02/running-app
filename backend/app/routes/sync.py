@@ -1,16 +1,36 @@
 """
 Routes - Sincronización de Actividades con Strava
-Endpoints: /sync/activities, /sync/stats, /sync/reset
+Endpoints: /sync/import, /sync/activities, /sync/stats, /sync/reset
 """
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_owner
+from app.services.import_service import import_file
 from app.services.sync_service import SyncService
 
 router = APIRouter(prefix="/sync", tags=["Synchronization"], dependencies=[Depends(require_owner)])
+
+
+@router.post("/import")
+async def import_activities(
+    request: Request,
+    username: str = Query(..., min_length=1, max_length=255, description="Atleta; se crea si no hay ninguno"),
+    filename: str = Query(..., description="Nombre del archivo, con su extensión"),
+    timezone: str = Query("Europe/Madrid", description="Zona horaria de las carreras"),
+    db: Session = Depends(get_db),
+):
+    """
+    Añade las carreras de un archivo descargado de Strava, sin usar su API.
+
+    El archivo va en el cuerpo: activities.csv, FIT, GPX o TCX, con o sin gzip.
+    """
+    try:
+        return import_file(db, username, filename, await request.body(), timezone)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
 
 
 @router.post("/activities")
