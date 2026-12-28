@@ -43,7 +43,7 @@ AUTO_LOGIN_USERNAME=martavegas
 
 1. **Los Secrets son privados**: Solo tú puedes verlos, Streamlit no los expone
 2. **No se guardan en código**: El `.env` local es solo para desarrollo
-3. **Protegido por el usuario/contraseña del backend**: Aunque no veas login, el backend sigue valido el token
+3. **Los visitantes solo pueden mirar**: para sincronizar o editar hay que entrar en «Soy la dueña» con la contraseña `OWNER_PASSWORD` del backend
 
 ---
 

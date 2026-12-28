@@ -2,9 +2,11 @@
 Auth Service - Manejo de autenticación OAuth con Strava
 """
 import os
+import secrets
 import httpx
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
+from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from jose import JWTError, jwt
@@ -21,7 +23,11 @@ STRAVA_API_URL = "https://www.strava.com/api/v3"
 STRAVA_OAUTH_URL = "https://www.strava.com/oauth/authorize"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
 
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if not SECRET_KEY or SECRET_KEY.startswith("your-"):
+    # Sin clave propia (o con la de ejemplo, que es pública) cualquiera podría
+    # falsificar un token. Usamos una aleatoria: las sesiones caducan al reiniciar.
+    SECRET_KEY = secrets.token_urlsafe(48)
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 
@@ -54,8 +60,7 @@ class AuthService:
         if state:
             params["state"] = state
             
-        param_str = "&".join(f"{k}={v}" for k, v in params.items())
-        return f"{STRAVA_OAUTH_URL}?{param_str}"
+        return f"{STRAVA_OAUTH_URL}?{urlencode(params)}"
 
     @staticmethod
     async def exchange_code_for_token(code: str) -> Dict[str, Any]:
@@ -218,13 +223,14 @@ class AuthService:
             return None
 
     @staticmethod
-    async def refresh_strava_token(db: Session, user_id: int) -> Optional[str]:
+    async def refresh_strava_token(db: Session, user_id: int, force: bool = False) -> Optional[str]:
         """
         Refresca el token de Strava si ha expirado
         
         Args:
             db: Sesión de base de datos
             user_id: ID del usuario
+            force: Refrescar aunque el token no haya caducado
             
         Returns:
             Nuevo access token o None si falla
@@ -234,7 +240,7 @@ class AuthService:
             return None
         
         # Verificar si el token ha expirado
-        if user.strava_token_expires_at and user.strava_token_expires_at > datetime.utcnow():
+        if not force and user.strava_token_expires_at and user.strava_token_expires_at > datetime.utcnow():
             return user.strava_access_token
         
         # Refrescar token

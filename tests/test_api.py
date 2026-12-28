@@ -1,0 +1,130 @@
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+API = "/api/v1"
+PUBLIC = {
+    ("GET", "/"), ("GET", f"{API}/health"),
+    ("POST", f"{API}/auth/simple-login"), ("POST", f"{API}/auth/owner-login"),
+    ("GET", f"{API}/auth/strava/callback"),
+    ("GET", f"{API}/activities/user/{{user_id}}"), ("GET", f"{API}/activities/user/{{user_id}}/stats"),
+    ("GET", f"{API}/planning/current-plan/{{user_id}}"), ("GET", f"{API}/planning/predictions/{{user_id}}"),
+    ("GET", f"{API}/gear/{{gear_id}}"), ("GET", f"{API}/gear/{{gear_id}}/usage"),
+    ("GET", f"{API}/gear/user/{{user_id}}"), ("GET", f"{API}/gear/user/{{user_id}}/primary"),
+}
+
+
+def test_everything_else_needs_the_owner(client):
+    checked = 0
+    for path, methods in client.app.openapi()["paths"].items():
+        assert "/api/v1/api/v1" not in path
+        for method in methods:
+            if (method.upper(), path) in PUBLIC:
+                continue
+            url = path.replace("{", "").replace("}", "")
+            for name in ("user_id", "activity_id", "gear_id", "session_id", "strava_id"):
+                url = url.replace(name, "1")
+            assert client.request(method, url).status_code == 401, (method, path)
+            checked += 1
+    assert checked > 20
+
+
+def test_visitor_sees_activities_but_not_private_data(client):
+    activities = client.get(f"{API}/activities/user/1").json()
+    assert len(activities) == 9
+    assert "Secreta" not in [a["name"] for a in activities]
+    assert "average_heart_rate" not in activities[0]
+    profile = client.post(f"{API}/auth/simple-login?username=demo").json()
+    assert set(profile) == {"user"}
+    assert "email" not in profile["user"]
+
+
+def test_predictions_ignore_rides_and_private_runs(client):
+    predictions = client.get(f"{API}/planning/predictions/1").json()
+    assert predictions["based_on_activity"]["pace"] == "5:33"
+    assert predictions["5k"]["time"]
+
+
+def test_wrong_or_missing_owner_password(client, monkeypatch):
+    assert client.post(f"{API}/auth/owner-login", json={"password": "no"}).status_code == 401
+    monkeypatch.setenv("OWNER_PASSWORD", "")
+    assert client.post(f"{API}/auth/owner-login", json={"password": ""}).status_code == 503
+
+
+def test_sync_reports_failure(client, owner):
+    response = client.post(f"{API}/sync/activities?user_id=1", headers=owner)
+    assert response.status_code == 409
+    assert "Strava" in response.json()["detail"]
+
+
+def test_sync_saves_new_activities_once(client, owner, monkeypatch):
+    from app.services.sync_service import SyncService
+
+    async def fake(db, user_id, per_page=30, page=1, after=None):
+        return {"activities": [{
+            "id": 99, "name": "Nueva", "type": "Run", "distance": 5000, "moving_time": 1500,
+            "average_speed": 3.3, "start_date": "2026-04-01T08:00:00Z", "start_date_local": "2026-04-01T10:00:00Z",
+        }]}
+
+    monkeypatch.setattr(SyncService, "get_strava_activities", staticmethod(fake))
+    first = client.post(f"{API}/sync/activities?user_id=1", headers=owner).json()
+    second = client.post(f"{API}/sync/activities?user_id=1", headers=owner).json()
+    assert (first["status"], first["new"], second["new"], second["existing"]) == ("success", 1, 0, 1)
+
+
+def test_plan_lifecycle(client, owner):
+    assert client.get(f"{API}/planning/current-plan/1").status_code == 404
+    assert client.post(f"{API}/planning/generate-plan/1", headers=owner).status_code == 200
+    sessions = client.get(f"{API}/planning/current-plan/1").json()["sessions"]
+    assert len(sessions) == 3
+    client.post(f"{API}/planning/complete-session/{sessions[0]['id']}", headers=owner)
+    client.post(f"{API}/planning/skip-day/{sessions[1]['id']}", headers=owner)
+    after = client.get(f"{API}/planning/current-plan/1").json()["sessions"]
+    assert [s["status"] for s in after] == ["completed", "skipped", "pending"]
+    assert after[2]["planned_distance"] > sessions[2]["planned_distance"]
+
+
+def test_gear_primary_and_counts(client, owner):
+    shoe = {"user_id": 1, "name": "Asics", "gear_type": "shoes", "limit_km": 700}
+    ids = [client.post(f"{API}/gear/", json=shoe, headers=owner).json()["id"] for _ in range(2)]
+    for gear_id in ids:
+        assert client.put(f"{API}/gear/{gear_id}", json={"is_primary": True}, headers=owner).status_code == 200
+    assert client.get(f"{API}/gear/user/1/primary").json()["id"] == ids[1]
+    assert client.get(f"{API}/gear/stats/count", headers=owner).json() == {"total_gear": 2}
+    assert client.get(f"{API}/activities/stats/count", headers=owner).json() == {"total_activities": 10}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_strava_connection_returns_to_the_app(client, owner, monkeypatch, fails):
+    from app.services.auth_service import AuthService
+
+    async def exchange(code):
+        if fails:
+            raise ValueError("rechazado")
+        return {"access_token": "a", "refresh_token": "r"}
+
+    async def athlete(token):
+        return {"id": 1, "username": "demo"}
+
+    monkeypatch.setattr(AuthService, "exchange_code_for_token", staticmethod(exchange))
+    monkeypatch.setattr(AuthService, "get_athlete_data", staticmethod(athlete))
+    url = client.get(f"{API}/auth/strava/login", headers=owner).json()["oauth_url"]
+    state = parse_qs(urlparse(url).query)["state"][0]
+    response = client.get(f"{API}/auth/strava/callback", params={"code": "x", "state": state}, follow_redirects=False)
+    assert response.headers["location"] == f"http://front/?strava={'error' if fails else 'ok'}"
+    assert client.get(f"{API}/auth/strava/callback?code=x&state=falso").status_code == 400
+    # El estado de Strava no sirve como permiso de dueña
+    assert client.get(f"{API}/users/", headers={"Authorization": f"Bearer {state}"}).status_code == 401
+
+
+def test_existing_database_gets_new_gear_columns(client):
+    from sqlalchemy import inspect, text
+
+    from app.core.database import engine, init_db
+
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE gear"))
+        connection.execute(text("CREATE TABLE gear (id INTEGER PRIMARY KEY, name TEXT)"))
+    init_db()
+    init_db()
+    assert {"limit_km", "image_url"} <= {c["name"] for c in inspect(engine).get_columns("gear")}

@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS gear (
     retired BOOLEAN DEFAULT FALSE,
     distance FLOAT DEFAULT 0,
     initial_purchase_date TIMESTAMP,
+    limit_km FLOAT DEFAULT 800,
+    image_url VARCHAR(1000),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

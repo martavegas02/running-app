@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Optional, List
 
@@ -35,6 +35,17 @@ class UserResponse(UserBase):
     profile_picture: Optional[str]
     created_at: datetime
     updated_at: datetime
+    last_sync: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class PublicUserResponse(BaseModel):
+    """Datos del atleta que puede ver cualquier visitante."""
+    id: int
+    username: str
+    first_name: Optional[str]
     last_sync: Optional[datetime]
 
     class Config:
@@ -101,8 +112,10 @@ class GearCreate(GearBase):
     description: Optional[str] = None
     is_primary: bool = False
     retired: bool = False
-    distance: float = 0
+    distance: float = Field(0, ge=0)
     initial_purchase_date: Optional[datetime] = None
+    limit_km: float = Field(800, gt=0)
+    image_url: Optional[str] = None
 
 
 class GearUpdate(BaseModel):
@@ -112,7 +125,9 @@ class GearUpdate(BaseModel):
     description: Optional[str] = None
     is_primary: Optional[bool] = None
     retired: Optional[bool] = None
-    distance: Optional[float] = None
+    distance: Optional[float] = Field(None, ge=0)
+    limit_km: Optional[float] = Field(None, gt=0)
+    image_url: Optional[str] = None
 
 
 class GearResponse(GearBase):
@@ -124,6 +139,8 @@ class GearResponse(GearBase):
     retired: bool
     distance: float
     initial_purchase_date: Optional[datetime]
+    limit_km: Optional[float]
+    image_url: Optional[str]
     created_at: datetime
     updated_at: datetime
 

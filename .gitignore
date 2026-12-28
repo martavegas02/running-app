@@ -55,3 +55,6 @@ tmp/
 postgres_data/
 pgdata/
 data/
+
+# Streamlit
+.streamlit/secrets.toml

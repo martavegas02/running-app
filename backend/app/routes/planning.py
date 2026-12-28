@@ -8,13 +8,12 @@ from sqlalchemy.orm import Session
 import traceback
 import math  # <--- IMPORTANTE: Necesario para la fórmula
 from app.core.database import get_db
+from app.core.security import require_owner
 from app.services.planning_service import PlanningService
+from app.services.activity_service import ActivityService
 
-# IMPORTANTE: Asegúrate de que esta importación apunte a donde tienes definido tu modelo Activity
-# Si tu archivo de modelos está en app/models.py, esto es correcto.
-from app.models.database import Activity
 
-router = APIRouter(prefix="/api/v1/planning", tags=["Training Plans"])
+router = APIRouter(prefix="/planning", tags=["Training Plans"])
 
 # --- FUNCIONES AUXILIARES PARA PREDICCIONES ---
 
@@ -42,7 +41,7 @@ def riegel_prediction(time_t1: float, dist_d1: float, dist_d2: float) -> float:
 
 # --- ENDPOINTS EXISTENTES ---
 
-@router.post("/generate-plan/{user_id}")
+@router.post("/generate-plan/{user_id}", dependencies=[Depends(require_owner)])
 async def generate_training_plan(
     user_id: int,
     intensity_level: str = "beginner",
@@ -84,7 +83,7 @@ async def get_current_plan(user_id: int, db: Session = Depends(get_db)):
     return result["plan"]
 
 
-@router.post("/skip-day/{session_id}")
+@router.post("/skip-day/{session_id}", dependencies=[Depends(require_owner)])
 async def skip_training_day(session_id: int, db: Session = Depends(get_db)):
     """
     Marcar un día como saltado y redistribuir el entrenamiento.
@@ -101,7 +100,7 @@ async def skip_training_day(session_id: int, db: Session = Depends(get_db)):
     return result
 
 
-@router.post("/complete-session/{session_id}")
+@router.post("/complete-session/{session_id}", dependencies=[Depends(require_owner)])
 async def complete_training_session(
     session_id: int,
     actual_activity_id: int = None,
@@ -123,31 +122,27 @@ async def complete_training_session(
 
 # --- NUEVOS ENDPOINTS DE PREDICCIÓN ---
 
-@router.post("/predictions/calculate/{user_id}")
+@router.post("/predictions/calculate/{user_id}", dependencies=[Depends(require_owner)])
 async def calculate_race_predictions(user_id: int, db: Session = Depends(get_db)):
     """
     Calcula predicciones de carrera basadas en el historial del usuario.
     """
     try:
-        # 1. Obtener actividades del usuario
-        activities = db.query(Activity).filter(Activity.user_id == user_id).all()
-        
-        if not activities:
-            raise HTTPException(status_code=404, detail="El usuario no tiene actividades para analizar")
+        # 1. Obtener carreras del usuario (las bicis y paseos no sirven para predecir)
+        runs = ActivityService.get_visible_activities(db, user_id, activity_type="run")
 
         # 2. Encontrar la "Mejor Actividad Base"
-        # Filtramos actividades muy cortas (< 1km) o con datos erróneos
-        valid_activities = [a for a in activities if a.distance > 1000 and a.average_speed > 0]
-        
-        if not valid_activities:
-            # Si no hay válidas, devolvemos error o usamos la más larga disponible
-            if activities:
-                best_activity = max(activities, key=lambda x: x.distance)
-            else:
-                raise HTTPException(status_code=404, detail="No hay actividades válidas (>1km) para predecir")
-        else:
-            # De las válidas, tomamos la más rápida (mejor rendimiento relativo)
-            best_activity = max(valid_activities, key=lambda x: x.average_speed)
+        # Descartamos actividades muy cortas (< 1km) o con datos erróneos
+        valid_runs = [
+            a for a in runs
+            if a.distance > 1000 and a.duration > 0 and (a.average_speed or 0) > 0
+        ]
+
+        if not valid_runs:
+            raise HTTPException(status_code=404, detail="No hay carreras de más de 1 km para predecir")
+
+        # Tomamos la más rápida (mejor rendimiento relativo)
+        best_activity = max(valid_runs, key=lambda x: x.average_speed)
 
         # Datos base (T1, D1)
         t1 = best_activity.duration  # segundos

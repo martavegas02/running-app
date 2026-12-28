@@ -71,7 +71,7 @@ class GearService:
         """Obtener el equipo primario (predeterminado) de un usuario."""
         return db.query(Gear).filter(
             Gear.user_id == user_id,
-            Gear.primary == True
+            Gear.is_primary == True
         ).first()
 
     @staticmethod
@@ -87,11 +87,11 @@ class GearService:
             return None
         
         # Si se marca como primary, desmarcar otros
-        if gear_data.primary:
+        if gear_data.is_primary:
             db.query(Gear).filter(
                 Gear.user_id == db_gear.user_id,
-                Gear.primary == True
-            ).update({"primary": False})
+                Gear.is_primary == True
+            ).update({"is_primary": False})
         
         update_data = gear_data.dict(exclude_unset=True)
         update_data['updated_at'] = datetime.utcnow()
