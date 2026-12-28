@@ -1,10 +1,15 @@
+import os
+import subprocess
+import sys
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from conftest import ROOT
+
 API = "/api/v1"
 PUBLIC = {
-    ("GET", "/"), ("GET", f"{API}/health"),
+    ("GET", f"{API}/health"),
     ("POST", f"{API}/auth/simple-login"), ("POST", f"{API}/auth/owner-login"),
     ("GET", f"{API}/auth/strava/callback"),
     ("GET", f"{API}/activities/user/{{user_id}}"), ("GET", f"{API}/activities/user/{{user_id}}/stats"),
@@ -109,9 +114,11 @@ def test_strava_connection_returns_to_the_app(client, owner, monkeypatch, fails)
     monkeypatch.setattr(AuthService, "exchange_code_for_token", staticmethod(exchange))
     monkeypatch.setattr(AuthService, "get_athlete_data", staticmethod(athlete))
     url = client.get(f"{API}/auth/strava/login", headers=owner).json()["oauth_url"]
-    state = parse_qs(urlparse(url).query)["state"][0]
+    query = parse_qs(urlparse(url).query)
+    assert query["redirect_uri"] == ["http://testserver/api/v1/auth/strava/callback"]
+    state = query["state"][0]
     response = client.get(f"{API}/auth/strava/callback", params={"code": "x", "state": state}, follow_redirects=False)
-    assert response.headers["location"] == f"http://front/?strava={'error' if fails else 'ok'}"
+    assert response.headers["location"] == f"/?strava={'error' if fails else 'ok'}"
     assert client.get(f"{API}/auth/strava/callback?code=x&state=falso").status_code == 400
     # El estado de Strava no sirve como permiso de dueña
     assert client.get(f"{API}/users/", headers={"Authorization": f"Bearer {state}"}).status_code == 401
@@ -128,3 +135,28 @@ def test_existing_database_gets_new_gear_columns(client):
     init_db()
     init_db()
     assert {"limit_km", "image_url"} <= {c["name"] for c in inspect(engine).get_columns("gear")}
+
+
+def test_vercel_entrypoint_serves_web_and_api():
+    """Arranca index.py como Vercel, sin base de datos: la web abre y la API avisa."""
+    code = """
+from fastapi.testclient import TestClient
+from index import app
+with TestClient(app) as client:
+    assert "Running Analytics" in client.get("/").text
+    assert "javascript" in client.get("/app.js").headers["content-type"]
+    assert client.get("/api/v1/health").json() == {"status": "healthy"}
+    response = client.get("/api/v1/activities/user/1")
+    assert response.status_code == 503 and "base de datos" in response.json()["detail"]
+"""
+    env = {**os.environ, "DATABASE_URL": "postgres://nadie:nada@127.0.0.1:1/nada"}
+    result = subprocess.run([sys.executable, "-W", "ignore", "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_sessions_are_shared_between_server_copies():
+    """Vercel ejecuta varias copias: un token de una debe servir en las demás."""
+    code = "from app.services.auth_service import SECRET_KEY; print(SECRET_KEY)"
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "backend"), "SECRET_KEY": ""}
+    keys = {subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout for _ in range(2)}
+    assert len(keys) == 1 and keys != {"\n"}

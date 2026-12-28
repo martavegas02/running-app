@@ -17,8 +17,7 @@ def test_environment(tmp_path_factory):
         "DATABASE_URL": f"sqlite:///{db}",
         "OWNER_PASSWORD": OWNER_PASSWORD,
         "STRAVA_CLIENT_ID": "1",
-        "STRAVA_REDIRECT_URI": "http://testserver/api/v1/auth/strava/callback",
-        "FRONTEND_URL": "http://front",
+        "STRAVA_CLIENT_SECRET": "secreto",
         "API_BASE_URL": "http://testserver/api/v1",
         "AUTO_LOGIN_USERNAME": "demo",
     })

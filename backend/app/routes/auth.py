@@ -9,7 +9,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -24,6 +24,15 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 OWNER_SESSION = timedelta(hours=12)
 STRAVA_STATE_SCOPE = "strava-state"
+
+
+def callback_url(request: Request) -> str:
+    """Dirección a la que vuelve Strava: la configurada o la de esta misma web."""
+    configured = os.getenv("STRAVA_REDIRECT_URI")
+    if configured:
+        return configured
+    scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return f"{scheme}://{request.url.netloc}{request.url_for('strava_callback').path}"
 
 
 class OwnerLogin(BaseModel):
@@ -67,16 +76,16 @@ async def owner_login(login: OwnerLogin):
 
 
 @router.get("/strava/login", dependencies=[Depends(require_owner)])
-async def strava_login():
+async def strava_login(request: Request):
     """Devuelve la dirección de Strava para vincular la cuenta de la dueña."""
-    if not os.getenv("STRAVA_CLIENT_ID") or not os.getenv("STRAVA_REDIRECT_URI"):
+    if not os.getenv("STRAVA_CLIENT_ID") or not os.getenv("STRAVA_CLIENT_SECRET"):
         raise HTTPException(status_code=503, detail="Falta configurar Strava en el servidor")
 
     # El estado va firmado, así sigue siendo válido aunque el servidor se reinicie
     state = AuthService.create_access_token(
         {"scope": STRAVA_STATE_SCOPE}, expires_delta=timedelta(minutes=10)
     )
-    return {"oauth_url": AuthService.get_strava_oauth_url(state=state)}
+    return {"oauth_url": AuthService.get_strava_oauth_url(callback_url(request), state)}
 
 
 @router.get("/strava/callback")
@@ -100,13 +109,9 @@ async def strava_callback(
         except Exception as e:
             print(f"ERROR vinculando Strava: {e}")
 
-    frontend_url = os.getenv("FRONTEND_URL")
-    if frontend_url:
-        result = "ok" if connected else "error"
-        return RedirectResponse(f"{frontend_url.rstrip('/')}/?strava={result}")
-    if not connected:
-        raise HTTPException(status_code=502, detail="No se pudo vincular Strava")
-    return {"message": "Strava vinculado. Ya puedes volver a la app."}
+    # Sin FRONTEND_URL, la pantalla está en esta misma dirección
+    frontend_url = os.getenv("FRONTEND_URL", "").rstrip("/")
+    return RedirectResponse(f"{frontend_url}/?strava={'ok' if connected else 'error'}")
 
 
 @router.get("/me", response_model=UserResponse, dependencies=[Depends(require_owner)])

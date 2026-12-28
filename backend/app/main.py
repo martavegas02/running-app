@@ -1,13 +1,27 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from app.routes import users, activities, gear, auth, sync, planning
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import OperationalError, ProgrammingError
+
 from app.core.database import init_db
+from app.routes import activities, auth, gear, planning, sync, users
+
+WEB_DIR = Path(__file__).resolve().parents[2] / "web"
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
+    try:
+        init_db()
+    except (OperationalError, ProgrammingError) as error:
+        # La web se abre igualmente y avisa de que faltan los datos
+        print(f"ERROR preparando la base de datos: {type(error).__name__}")
     yield
+
 
 app = FastAPI(title="Running Analytics API", lifespan=lifespan)
 
@@ -18,19 +32,30 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(ProgrammingError)
+async def database_unavailable(request: Request, error: Exception):
+    print(f"ERROR de base de datos: {error}")
+    return JSONResponse(
+        {"detail": "La base de datos no está disponible. Inténtalo más tarde."}, status_code=503
+    )
+
+
 # Rutas con prefijo
-app.include_router(auth.router, prefix="/api/v1")
-app.include_router(users.router, prefix="/api/v1")
-app.include_router(activities.router, prefix="/api/v1")
-app.include_router(gear.router, prefix="/api/v1")
-app.include_router(sync.router, prefix="/api/v1")
-app.include_router(planning.router, prefix="/api/v1")
+for module in (auth, users, activities, gear, sync, planning):
+    app.include_router(module.router, prefix="/api/v1")
 
-@app.get("/")
-async def root():
-    return {"status": "online", "message": "API Running Analytics"}
 
-# Ruta de salud para Streamlit
 @app.get("/api/v1/health")
 async def health_check():
     return {"status": "healthy"}
+
+
+# La web va al final para que las rutas de la API tengan prioridad
+if WEB_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+else:
+    @app.get("/")
+    async def root():
+        return {"status": "online", "message": "API Running Analytics"}
