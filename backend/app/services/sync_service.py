@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.models.database import User, Activity
-from app.services.auth_service import AuthService
+from app.services.auth_service import AuthService, strava_error
 
 STRAVA_API_URL = "https://www.strava.com/api/v3"
 
@@ -74,7 +74,7 @@ class SyncService:
                     )
                 
                 if response.status_code != 200:
-                    raise ValueError(f"Error Strava API ({response.status_code}): {response.text}")
+                    raise strava_error(response)
                 
                 activities = response.json()
                 
