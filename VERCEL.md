@@ -30,3 +30,6 @@ Abre la web, entra en «Soy la dueña», pulsa «Conectar con Strava» y despué
 pip install -r requirements.txt
 uvicorn index:app --reload
 ```
+
+## Si la web dice que la base de datos no está disponible
+Abre `/api/v1/health` en tu web: indica qué variable usa la app y por qué falla, sin mostrar contraseñas. Si acabas de conectar la base de datos o cambiar una variable, vuelve a desplegar.
