@@ -160,3 +160,12 @@ def test_sessions_are_shared_between_server_copies():
     env = {**os.environ, "PYTHONPATH": str(ROOT / "backend"), "SECRET_KEY": ""}
     keys = {subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout for _ in range(2)}
     assert len(keys) == 1 and keys != {"\n"}
+
+
+@pytest.mark.parametrize("name", ["DATABASE_URL", "STORAGE_DATABASE_URL", "STORAGE_POSTGRES_URL", "STORAGE_URL"])
+def test_finds_database_with_vercel_prefix(name):
+    from app.core.database import find_database_url
+
+    env = {"API_URL": "https://ejemplo.com", "STORAGE_URL_UNPOOLED": "postgres://directa", name: "postgres://buena"}
+    assert find_database_url(env) == "postgres://buena"
+    assert find_database_url({"API_URL": "https://ejemplo.com"}) == ""

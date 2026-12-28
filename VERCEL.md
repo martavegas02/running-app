@@ -6,7 +6,7 @@ La web (`web/`) y la API (`backend/`) se publican juntas en una sola dirección.
 En **Settings > Build and Deployment**, deja **Root Directory** vacío.
 
 ## 2. Base de datos
-En **Storage**, crea una base de datos **Neon** (PostgreSQL) y conéctala al proyecto. Eso añade `DATABASE_URL`. Las tablas se crean solas.
+En **Storage**, crea una base de datos **Neon** (PostgreSQL) y conéctala al proyecto. Si pide un **Connection Name**, escribe `STORAGE`. La dirección se añade sola y la app la reconoce con cualquier nombre (`DATABASE_URL`, `STORAGE_DATABASE_URL`...). Las tablas se crean solas.
 
 ## 3. Variables
 En **Settings > Environment Variables**:

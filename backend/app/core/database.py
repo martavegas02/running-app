@@ -5,10 +5,26 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DATABASE_URL_IS_SET = bool(os.getenv("DATABASE_URL"))
-DATABASE_URL = os.getenv("DATABASE_URL") or (
-    "postgresql://strava_user:strava_secure_pass_2025@localhost:5432/running_analytics"
-)
+
+
+def find_database_url(env) -> str:
+    """
+    Busca la dirección de la base de datos.
+    Vercel antepone el nombre de la conexión, por ejemplo STORAGE_DATABASE_URL.
+    """
+    if env.get("DATABASE_URL"):
+        return env["DATABASE_URL"]
+    for ending in ("DATABASE_URL", "POSTGRES_URL", "_URL"):
+        for name in sorted(env):
+            if name.endswith(ending) and env[name].startswith(("postgres://", "postgresql://")):
+                return env[name]
+    return ""
+
+
+DATABASE_URL = find_database_url(os.environ)
+DATABASE_URL_IS_SET = bool(DATABASE_URL)
+if not DATABASE_URL_IS_SET:
+    DATABASE_URL = "postgresql://strava_user:strava_secure_pass_2025@localhost:5432/running_analytics"
 # Aceptar cualquier prefijo de PostgreSQL y usar siempre el conector instalado (psycopg2)
 for prefix in ("postgres://", "postgresql://"):
     if DATABASE_URL.startswith(prefix):
