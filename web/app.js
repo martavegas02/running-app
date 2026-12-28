@@ -445,7 +445,10 @@ const stravaResult = new URLSearchParams(location.search).get("strava");
 if (stravaResult) {
   history.replaceState(null, "", location.pathname);
   if (stravaResult === "ok") notify("Strava conectado. Pulsa «Sincronizar Strava» para traer tus carreras.");
-  else notify("No se pudo conectar con Strava. Inténtalo de nuevo.", true);
+  else {
+    const reasons = await api("GET", "/auth/strava/errors").catch(() => null);
+    notify(reasons?.[stravaResult] ?? "No se pudo conectar con Strava. Inténtalo de nuevo.", true);
+  }
 }
 
 addEventListener("hashchange", () => { $("notice").replaceChildren(); render(); });

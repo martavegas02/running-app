@@ -11,7 +11,7 @@ API = "/api/v1"
 PUBLIC = {
     ("GET", f"{API}/health"),
     ("POST", f"{API}/auth/simple-login"), ("POST", f"{API}/auth/owner-login"),
-    ("GET", f"{API}/auth/strava/callback"),
+    ("GET", f"{API}/auth/strava/callback"), ("GET", f"{API}/auth/strava/errors"),
     ("GET", f"{API}/activities/user/{{user_id}}"), ("GET", f"{API}/activities/user/{{user_id}}/stats"),
     ("GET", f"{API}/planning/current-plan/{{user_id}}"), ("GET", f"{API}/planning/predictions/{{user_id}}"),
     ("GET", f"{API}/gear/{{gear_id}}"), ("GET", f"{API}/gear/{{gear_id}}/usage"),
@@ -118,7 +118,7 @@ def test_strava_connection_returns_to_the_app(client, owner, monkeypatch, fails)
     assert query["redirect_uri"] == ["http://testserver/api/v1/auth/strava/callback"]
     state = query["state"][0]
     response = client.get(f"{API}/auth/strava/callback", params={"code": "x", "state": state}, follow_redirects=False)
-    assert response.headers["location"] == f"/?strava={'error' if fails else 'ok'}"
+    assert response.headers["location"] == f"/?strava={'guardar' if fails else 'ok'}"
     assert client.get(f"{API}/auth/strava/callback?code=x&state=falso").status_code == 400
     # El estado de Strava no sirve como permiso de dueña
     assert client.get(f"{API}/users/", headers={"Authorization": f"Bearer {state}"}).status_code == 401
@@ -201,6 +201,33 @@ def test_vercel_ignores_old_addresses(client, owner, monkeypatch):
         back = client.get(f"{API}/auth/strava/callback", params={"state": query["state"][0]}, follow_redirects=False)
         return query["redirect_uri"][0], back.headers["location"]
 
-    assert addresses() == ("http://localhost:8000/auth/strava/callback", "http://localhost:8501/?strava=error")
+    assert addresses() == ("http://localhost:8000/auth/strava/callback", "http://localhost:8501/?strava=cancelado")
     monkeypatch.setenv("VERCEL", "1")
-    assert addresses() == ("https://mi-web.vercel.app/api/v1/auth/strava/callback", "/?strava=error")
+    assert addresses() == ("https://mi-web.vercel.app/api/v1/auth/strava/callback", "/?strava=cancelado")
+
+
+@pytest.mark.parametrize("status, body, code", [
+    (403, '{"message":"Forbidden","errors":[{"resource":"Application","field":"Status","code":"Inactive"}]}', "inactiva"),
+    (400, '{"message":"Bad Request","errors":[{"resource":"AuthorizationCode","field":"code","code":"invalid"}]}', "codigo"),
+    (400, '{"message":"Bad Request","errors":[{"resource":"Application","field":"client_id","code":"invalid"}]}', "secreto"),
+    (401, '{"message":"Authorization Error","errors":[]}', "secreto"),
+    (403, "Limit of connected athletes exceeded", "limite"),
+    (500, "", "strava"),
+])
+def test_strava_failure_is_explained(client, owner, monkeypatch, status, body, code):
+    import httpx
+
+    from app.services import auth_service
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, text=body))
+    monkeypatch.setattr(auth_service.httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport))
+    url = client.get(f"{API}/auth/strava/login", headers=owner).json()["oauth_url"]
+    state = parse_qs(urlparse(url).query)["state"][0]
+    params = {"code": "x", "state": state, "scope": "read,activity:read_all"}
+    response = client.get(f"{API}/auth/strava/callback", params=params, follow_redirects=False)
+    assert response.headers["location"] == f"/?strava={code}"
+    assert client.get(f"{API}/auth/strava/errors").json()[code]
+    params["scope"] = "read"
+    response = client.get(f"{API}/auth/strava/callback", params=params, follow_redirects=False)
+    assert response.headers["location"] == "/?strava=permisos"

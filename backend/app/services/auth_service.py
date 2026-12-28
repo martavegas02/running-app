@@ -17,8 +17,8 @@ from app.models.database import User
 from app.schemas import UserCreate
 
 # Configuración
-STRAVA_CLIENT_ID = os.getenv("STRAVA_CLIENT_ID")
-STRAVA_CLIENT_SECRET = os.getenv("STRAVA_CLIENT_SECRET")
+STRAVA_CLIENT_ID = os.getenv("STRAVA_CLIENT_ID", "").strip()
+STRAVA_CLIENT_SECRET = os.getenv("STRAVA_CLIENT_SECRET", "").strip()
 STRAVA_API_URL = "https://www.strava.com/api/v3"
 STRAVA_OAUTH_URL = "https://www.strava.com/oauth/authorize"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
@@ -35,6 +35,46 @@ if not SECRET_KEY or SECRET_KEY.startswith("your-"):
         SECRET_KEY = secrets.token_urlsafe(48)
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
+
+
+STRAVA_ERRORS = {
+    "inactiva": "Strava tiene desactivada tu aplicación. Desde julio de 2026 exige una suscripción "
+                "de Strava para usar su API. Revísalo en strava.com/settings/api.",
+    "secreto": "Strava no reconoce STRAVA_CLIENT_ID o STRAVA_CLIENT_SECRET. Cópialos de nuevo de "
+               "strava.com/settings/api a Vercel y vuelve a publicar.",
+    "codigo": "La autorización de Strava ha caducado o ya se ha usado. Pulsa otra vez «Conectar con Strava».",
+    "limite": "Tu aplicación de Strava ha llegado a su límite de peticiones o de atletas conectados.",
+    "permisos": "Falta el permiso para ver tus actividades. Conecta otra vez y deja marcadas todas las casillas.",
+    "cancelado": "Has cancelado la conexión con Strava.",
+    "strava": "Strava no ha respondido bien. Inténtalo dentro de unos minutos.",
+    "guardar": "Strava ha respondido, pero no se ha podido guardar la cuenta en la base de datos.",
+}
+
+
+class StravaError(ValueError):
+    """Fallo al hablar con Strava. `code` es una clave de STRAVA_ERRORS."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(STRAVA_ERRORS[code])
+
+
+def strava_error(response: httpx.Response) -> StravaError:
+    """Traduce una respuesta de error de Strava. Lo que dice Strava queda en los registros."""
+    print(f"ERROR de Strava ({response.status_code}): {response.text[:500]}")
+    body = response.text.lower()
+    if "inactive" in body:
+        return StravaError("inactiva")
+    if response.status_code == 429 or "limit" in body:
+        return StravaError("limite")
+    if "authorizationcode" in body:
+        return StravaError("codigo")
+    if "activity:read" in body:
+        return StravaError("permisos")
+    # Al pedir el token, un 401 o un fallo de "Application" es de las credenciales
+    if response.request.url.path.endswith("/oauth/token") and response.status_code in (400, 401):
+        return StravaError("secreto")
+    return StravaError("strava")
 
 
 class AuthService:
@@ -79,7 +119,7 @@ class AuthService:
         Raises:
             ValueError: Si el intercambio falla
         """
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=20) as client:
             response = await client.post(
                 STRAVA_TOKEN_URL,
                 data={
@@ -91,7 +131,7 @@ class AuthService:
             )
             
             if response.status_code != 200:
-                raise ValueError(f"Strava token exchange failed: {response.text}")
+                raise strava_error(response)
             
             return response.json()
 
@@ -109,14 +149,14 @@ class AuthService:
         Raises:
             ValueError: Si la solicitud falla
         """
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=20) as client:
             response = await client.get(
                 f"{STRAVA_API_URL}/athlete",
                 headers={"Authorization": f"Bearer {access_token}"},
             )
             
             if response.status_code != 200:
-                raise ValueError(f"Failed to get athlete data: {response.text}")
+                raise strava_error(response)
             
             return response.json()
 
@@ -248,7 +288,7 @@ class AuthService:
         
         # Refrescar token
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=20) as client:
                 response = await client.post(
                     STRAVA_TOKEN_URL,
                     data={

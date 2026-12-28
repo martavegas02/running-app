@@ -9,16 +9,18 @@ import os
 from datetime import datetime, timedelta
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import OWNER_SCOPE, check_owner_password, require_owner
 from app.models.database import User
 from app.schemas import PublicUserResponse, UserResponse
-from app.services.auth_service import AuthService
+from app.services.auth_service import STRAVA_ERRORS, AuthService, StravaError
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -97,10 +99,17 @@ async def strava_login(request: Request):
     return {"oauth_url": AuthService.get_strava_oauth_url(callback_url(request), state)}
 
 
+@router.get("/strava/errors")
+async def strava_errors():
+    """Explicación de cada código que puede devolver /strava/callback."""
+    return STRAVA_ERRORS
+
+
 @router.get("/strava/callback")
 async def strava_callback(
     state: str = Query(..., description="Estado firmado por /strava/login"),
     code: Optional[str] = Query(None, description="Código de autorización de Strava"),
+    scope: Optional[str] = Query(None, description="Permisos concedidos en Strava"),
     db: Session = Depends(get_db),
 ):
     """Strava vuelve aquí tras la autorización; guarda la cuenta y regresa a la app."""
@@ -108,19 +117,27 @@ async def strava_callback(
     if not payload or payload.get("scope") != STRAVA_STATE_SCOPE:
         raise HTTPException(status_code=400, detail="El enlace de Strava ha caducado")
 
-    connected = False
-    if code:  # Sin código, la persona ha cancelado en Strava
-        try:
-            tokens = await AuthService.exchange_code_for_token(code)
-            athlete = await AuthService.get_athlete_data(tokens["access_token"])
-            AuthService.create_or_update_user(db, athlete, tokens)
-            connected = True
-        except Exception as e:
-            print(f"ERROR vinculando Strava: {e}")
+    result = "ok"
+    try:
+        if not code:
+            raise StravaError("cancelado")
+        if scope is not None and "activity:read" not in scope:
+            raise StravaError("permisos")
+        tokens = await AuthService.exchange_code_for_token(code)
+        athlete = await AuthService.get_athlete_data(tokens["access_token"])
+        AuthService.create_or_update_user(db, athlete, tokens)
+    except StravaError as error:
+        result = error.code
+    except httpx.HTTPError as error:
+        print(f"ERROR de conexión con Strava: {type(error).__name__}")
+        result = "strava"
+    except (SQLAlchemyError, ValueError) as error:
+        print(f"ERROR guardando la cuenta de Strava: {error}")
+        result = "guardar"
 
     # Sin FRONTEND_URL, la pantalla está en esta misma dirección
     frontend_url = configured_address("FRONTEND_URL").rstrip("/")
-    return RedirectResponse(f"{frontend_url}/?strava={'ok' if connected else 'error'}")
+    return RedirectResponse(f"{frontend_url}/?strava={result}")
 
 
 @router.get("/me", response_model=UserResponse, dependencies=[Depends(require_owner)])
