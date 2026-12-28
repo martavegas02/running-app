@@ -145,7 +145,12 @@ from index import app
 with TestClient(app) as client:
     assert "Running Analytics" in client.get("/").text
     assert "javascript" in client.get("/app.js").headers["content-type"]
-    assert client.get("/api/v1/health").json() == {"status": "healthy"}
+    health = client.get("/api/v1/health")
+    assert health.json() == {
+        "status": "healthy", "database": "no disponible",
+        "reason": "el servidor rechaza la conexión", "variable": "DATABASE_URL",
+    }
+    assert "nadie" not in health.text
     response = client.get("/api/v1/activities/user/1")
     assert response.status_code == 503 and "base de datos" in response.json()["detail"]
 """
@@ -167,5 +172,35 @@ def test_finds_database_with_vercel_prefix(name):
     from app.core.database import find_database_url
 
     env = {"API_URL": "https://ejemplo.com", "STORAGE_URL_UNPOOLED": "postgres://directa", name: "postgres://buena"}
-    assert find_database_url(env) == "postgres://buena"
-    assert find_database_url({"API_URL": "https://ejemplo.com"}) == ""
+    assert find_database_url(env) == (name, "postgres://buena")
+    assert find_database_url({"API_URL": "https://ejemplo.com"}) == ("", "")
+
+
+def test_vercel_storage_wins_over_an_old_address():
+    from app.core.database import find_database_url
+
+    env = {"DATABASE_URL": "postgresql://antigua", "STORAGE_DATABASE_URL": "postgresql://neon"}
+    assert find_database_url({**env, "VERCEL": "1"})[0] == "STORAGE_DATABASE_URL"
+    assert find_database_url(env)[0] == "DATABASE_URL"
+    neon = {"DATABASE_URL": "postgresql://neon", "POSTGRES_PRISMA_URL": "postgresql://prisma", "VERCEL": "1"}
+    assert find_database_url(neon)[0] == "DATABASE_URL"
+
+
+def test_health_reports_database(client):
+    assert client.get(f"{API}/health").json()["database"] == "ok"
+
+
+def test_vercel_ignores_old_addresses(client, owner, monkeypatch):
+    monkeypatch.setenv("STRAVA_REDIRECT_URI", "http://localhost:8000/auth/strava/callback")
+    monkeypatch.setenv("FRONTEND_URL", "http://localhost:8501")
+
+    def addresses():
+        headers = {**owner, "host": "mi-web.vercel.app", "x-forwarded-proto": "https"}
+        url = client.get(f"{API}/auth/strava/login", headers=headers).json()["oauth_url"]
+        query = parse_qs(urlparse(url).query)
+        back = client.get(f"{API}/auth/strava/callback", params={"state": query["state"][0]}, follow_redirects=False)
+        return query["redirect_uri"][0], back.headers["location"]
+
+    assert addresses() == ("http://localhost:8000/auth/strava/callback", "http://localhost:8501/?strava=error")
+    monkeypatch.setenv("VERCEL", "1")
+    assert addresses() == ("https://mi-web.vercel.app/api/v1/auth/strava/callback", "/?strava=error")

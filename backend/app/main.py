@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
-from app.core.database import init_db
+from app.core.database import DATABASE_URL_IS_SET, database_status, init_db
 from app.routes import activities, auth, gear, planning, sync, users
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "web"
@@ -37,9 +37,12 @@ app.add_middleware(
 @app.exception_handler(ProgrammingError)
 async def database_unavailable(request: Request, error: Exception):
     print(f"ERROR de base de datos: {error}")
-    return JSONResponse(
-        {"detail": "La base de datos no está disponible. Inténtalo más tarde."}, status_code=503
+    detail = (
+        "La base de datos no está disponible. Inténtalo más tarde."
+        if DATABASE_URL_IS_SET
+        else "La app todavía no tiene una base de datos conectada."
     )
+    return JSONResponse({"detail": detail}, status_code=503)
 
 
 # Rutas con prefijo
@@ -48,8 +51,8 @@ for module in (auth, users, activities, gear, sync, planning):
 
 
 @app.get("/api/v1/health")
-async def health_check():
-    return {"status": "healthy"}
+def health_check():
+    return {"status": "healthy", **database_status()}
 
 
 # La web va al final para que las rutas de la API tengan prioridad

@@ -17,7 +17,7 @@ En **Settings > Environment Variables**:
 | `STRAVA_CLIENT_ID` | El de tu aplicación en strava.com/settings/api |
 | `STRAVA_CLIENT_SECRET` | El de tu aplicación en strava.com/settings/api |
 
-No añadas `FRONTEND_URL` ni `STRAVA_REDIRECT_URI`: se calculan solas. Tras cambiar variables hay que volver a desplegar.
+`FRONTEND_URL` y `STRAVA_REDIRECT_URI` no hacen falta: en Vercel se calculan solas y se ignoran si existen. Tras cambiar variables hay que volver a desplegar.
 
 ## 4. Strava
 En strava.com/settings/api, pon en **Authorization Callback Domain** el dominio de Vercel, sin `https://`.
@@ -30,3 +30,6 @@ Abre la web, entra en «Soy la dueña», pulsa «Conectar con Strava» y despué
 pip install -r requirements.txt
 uvicorn index:app --reload
 ```
+
+## Si la web dice que la base de datos no está disponible
+Abre `/api/v1/health` en tu web: indica qué variable usa la app y por qué falla, sin mostrar contraseñas. Si acabas de conectar la base de datos o cambiar una variable, vuelve a desplegar.

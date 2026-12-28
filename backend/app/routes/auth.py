@@ -26,9 +26,18 @@ OWNER_SESSION = timedelta(hours=12)
 STRAVA_STATE_SCOPE = "strava-state"
 
 
+def configured_address(name: str) -> str:
+    """
+    Dirección puesta a mano en las variables de entorno.
+    En Vercel la web y la API comparten dirección, así que se ignora: las que quedan
+    allí son de configuraciones anteriores (localhost, Streamlit...).
+    """
+    return "" if os.getenv("VERCEL") else os.getenv(name, "")
+
+
 def callback_url(request: Request) -> str:
     """Dirección a la que vuelve Strava: la configurada o la de esta misma web."""
-    configured = os.getenv("STRAVA_REDIRECT_URI")
+    configured = configured_address("STRAVA_REDIRECT_URI")
     if configured:
         return configured
     scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
@@ -110,7 +119,7 @@ async def strava_callback(
             print(f"ERROR vinculando Strava: {e}")
 
     # Sin FRONTEND_URL, la pantalla está en esta misma dirección
-    frontend_url = os.getenv("FRONTEND_URL", "").rstrip("/")
+    frontend_url = configured_address("FRONTEND_URL").rstrip("/")
     return RedirectResponse(f"{frontend_url}/?strava={'ok' if connected else 'error'}")
 
 
