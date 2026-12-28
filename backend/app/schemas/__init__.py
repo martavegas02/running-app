@@ -91,6 +91,7 @@ class ActivityResponse(ActivityBase):
     average_cadence: Optional[float]
     start_date_local: datetime
     timezone: Optional[str]
+    private: bool = False
     created_at: datetime
     updated_at: datetime
 
