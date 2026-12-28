@@ -11,6 +11,20 @@ En Swagger UI puedes probar todos los endpoints directamente.
 
 ---
 
+## 🔒 Permisos
+
+Cualquiera puede consultar las actividades, estadísticas, predicciones, plan y equipo de un atleta.
+Todo lo demás (crear, editar, borrar, sincronizar y ver usuarios) necesita el token de la dueña:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/auth/owner-login \
+  -H "Content-Type: application/json" -d '{"password": "TU_OWNER_PASSWORD"}'
+```
+
+Envíalo en la cabecera `Authorization: Bearer <access_token>`.
+
+---
+
 ## 🔑 Base URL
 ```
 http://localhost:8000/api/v1
@@ -299,7 +313,7 @@ Content-Type: application/json
 }
 ```
 
-⚠️ Si estableces `primary: true`, todos los demás equipos del usuario se marcarán como no primarios.
+⚠️ Si estableces `is_primary: true`, todos los demás equipos del usuario se marcarán como no primarios.
 
 ---
 

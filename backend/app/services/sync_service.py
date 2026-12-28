@@ -63,7 +63,7 @@ class SyncService:
                 
                 if response.status_code == 401:
                     # Token inválido, reintento con refresh forzado
-                    new_token = await AuthService.refresh_strava_token(db, user_id)
+                    new_token = await AuthService.refresh_strava_token(db, user_id, force=True)
                     if not new_token:
                         raise ValueError("Token expirado sin posibilidad de refresh")
                     
@@ -88,6 +88,8 @@ class SyncService:
                 
         except httpx.TimeoutException:
             raise ValueError("Timeout conectando a Strava API")
+        except ValueError:
+            raise
         except Exception as e:
             raise ValueError(f"Error general Strava: {str(e)}")
 
@@ -222,8 +224,12 @@ class SyncService:
                 errors.append({"page": page, "error": str(e)})
                 break
         
+        # Si no se ha podido leer nada, es un fallo y no una sincronización correcta
+        if errors and total_new + total_existing == 0:
+            raise ValueError(errors[0]["error"])
+        
         return {
-            "status": "success",
+            "status": "partial" if errors else "success",
             "new": total_new,
             "existing": total_existing,
             "pages": page - 1,

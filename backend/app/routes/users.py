@@ -6,10 +6,11 @@ Endpoints CRUD: POST, GET, PUT, DELETE
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.security import require_owner
 from app.schemas import UserCreate, UserUpdate, UserResponse
 from app.services.user_service import UserService
 
-router = APIRouter(prefix="/api/v1/users", tags=["Users"])
+router = APIRouter(prefix="/users", tags=["Users"], dependencies=[Depends(require_owner)])
 
 
 @router.post("/", response_model=UserResponse, status_code=201)

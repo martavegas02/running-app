@@ -47,6 +47,8 @@ services:
       dockerfile: Dockerfile
     container_name: running_analytics_frontend
     env_file: .env
+    environment:
+      API_BASE_URL: http://backend:8000/api/v1
     ports:
       - "8501:8501"
     depends_on:
@@ -55,6 +57,7 @@ services:
       - running_network
     volumes:
       - ./frontend:/app
+      - "./imagen zapatos.webp:/imagen zapatos.webp:ro"
     command: streamlit run app.py --server.port=8501 --server.address=0.0.0.0
 
 volumes:

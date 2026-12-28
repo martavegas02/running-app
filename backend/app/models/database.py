@@ -125,6 +125,8 @@ class Gear(Base):
     retired = Column(Boolean, default=False)
     distance = Column(Float, default=0)  # en metros (sincronizado de Strava)
     initial_purchase_date = Column(DateTime, nullable=True)
+    limit_km = Column(Float, default=800)  # km recomendados antes de cambiarlo
+    image_url = Column(String(1000), nullable=True)
     
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

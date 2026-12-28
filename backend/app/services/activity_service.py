@@ -74,12 +74,24 @@ class ActivityService:
         Returns:
             Lista de actividades
         """
+        activities = ActivityService.get_visible_activities(db, user_id, activity_type)
+        return activities[skip:skip + limit]
+
+    @staticmethod
+    def get_visible_activities(db: Session, user_id: int, activity_type: str = None) -> list:
+        """
+        Actividades que puede ver cualquier visitante, de la más nueva a la más antigua.
+        Deja fuera las marcadas en Strava como "Solo tú".
+        """
         query = db.query(Activity).filter(Activity.user_id == user_id)
         
         if activity_type:
             query = query.filter(Activity.activity_type == activity_type)
         
-        return query.order_by(Activity.start_date.desc()).offset(skip).limit(limit).all()
+        return [
+            a for a in query.order_by(Activity.start_date.desc()).all()
+            if not (a.raw_data or {}).get("private")
+        ]
 
     @staticmethod
     def get_all_activities(db: Session, skip: int = 0, limit: int = 100):
@@ -123,9 +135,7 @@ class ActivityService:
         Returns:
             Dict con total_distance, total_duration, activity_count, etc.
         """
-        from sqlalchemy import func
-        
-        activities = db.query(Activity).filter(Activity.user_id == user_id).all()
+        activities = ActivityService.get_visible_activities(db, user_id)
         
         if not activities:
             return {

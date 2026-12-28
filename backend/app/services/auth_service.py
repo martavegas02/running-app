@@ -1,43 +1,52 @@
 """
 Auth Service - Manejo de autenticación OAuth con Strava
 """
+import hashlib
 import os
+import secrets
 import httpx
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
+from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 
+from app.core.database import DATABASE_URL, DATABASE_URL_IS_SET
 from app.models.database import User
 from app.schemas import UserCreate
 
 # Configuración
 STRAVA_CLIENT_ID = os.getenv("STRAVA_CLIENT_ID")
 STRAVA_CLIENT_SECRET = os.getenv("STRAVA_CLIENT_SECRET")
-STRAVA_REDIRECT_URI = os.getenv("STRAVA_REDIRECT_URI")
 STRAVA_API_URL = "https://www.strava.com/api/v3"
 STRAVA_OAUTH_URL = "https://www.strava.com/oauth/authorize"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
 
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if not SECRET_KEY or SECRET_KEY.startswith("your-"):
+    # Sin clave propia (o con la de ejemplo, que es pública) cualquiera podría
+    # falsificar un token. La derivamos de los otros secretos, para que todas las
+    # copias del servidor (Vercel crea varias) usen la misma. Sin ellos, aleatoria.
+    owner_password = os.getenv("OWNER_PASSWORD")
+    if owner_password and DATABASE_URL_IS_SET:
+        SECRET_KEY = hashlib.sha256(f"{owner_password}|{DATABASE_URL}".encode()).hexdigest()
+    else:
+        SECRET_KEY = secrets.token_urlsafe(48)
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
-
-# Password hashing
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 class AuthService:
     """Servicio de autenticación OAuth con Strava"""
 
     @staticmethod
-    def get_strava_oauth_url(state: Optional[str] = None) -> str:
+    def get_strava_oauth_url(redirect_uri: str, state: Optional[str] = None) -> str:
         """
         Obtiene la URL de autorización de Strava
         
         Args:
+            redirect_uri: Dirección a la que vuelve Strava
             state: Token CSRF opcional para validación
             
         Returns:
@@ -45,7 +54,7 @@ class AuthService:
         """
         params = {
             "client_id": STRAVA_CLIENT_ID,
-            "redirect_uri": STRAVA_REDIRECT_URI,
+            "redirect_uri": redirect_uri,
             "response_type": "code",
             "scope": "read,activity:read_all",
             "approval_prompt": "auto",
@@ -54,8 +63,7 @@ class AuthService:
         if state:
             params["state"] = state
             
-        param_str = "&".join(f"{k}={v}" for k, v in params.items())
-        return f"{STRAVA_OAUTH_URL}?{param_str}"
+        return f"{STRAVA_OAUTH_URL}?{urlencode(params)}"
 
     @staticmethod
     async def exchange_code_for_token(code: str) -> Dict[str, Any]:
@@ -218,13 +226,14 @@ class AuthService:
             return None
 
     @staticmethod
-    async def refresh_strava_token(db: Session, user_id: int) -> Optional[str]:
+    async def refresh_strava_token(db: Session, user_id: int, force: bool = False) -> Optional[str]:
         """
         Refresca el token de Strava si ha expirado
         
         Args:
             db: Sesión de base de datos
             user_id: ID del usuario
+            force: Refrescar aunque el token no haya caducado
             
         Returns:
             Nuevo access token o None si falla
@@ -234,7 +243,7 @@ class AuthService:
             return None
         
         # Verificar si el token ha expirado
-        if user.strava_token_expires_at and user.strava_token_expires_at > datetime.utcnow():
+        if not force and user.strava_token_expires_at and user.strava_token_expires_at > datetime.utcnow():
             return user.strava_access_token
         
         # Refrescar token
@@ -265,13 +274,3 @@ class AuthService:
                 
         except Exception:
             return None
-
-    @staticmethod
-    def verify_password(plain_password: str, hashed_password: str) -> bool:
-        """Verifica una contraseña contra su hash"""
-        return pwd_context.verify(plain_password, hashed_password)
-
-    @staticmethod
-    def get_password_hash(password: str) -> str:
-        """Genera un hash de contraseña"""
-        return pwd_context.hash(password)

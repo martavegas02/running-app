@@ -16,7 +16,6 @@ En tu dashboard de Streamlit Cloud, ve a:
 - Agrega la siguiente configuración:
 
 ```toml
-# .streamlit/secrets.toml
 API_BASE_URL = "https://tu-backend-url.com/api/v1"
 ```
 
@@ -41,5 +40,18 @@ API_BASE_URL = "https://tu-backend-url.com/api/v1"
 - El usuario se crea automáticamente al autenticar con Strava
 
 ### 4. Variables de entorno en Streamlit Cloud
-Las variables se configuran en el archivo `.streamlit/secrets.toml` que se sincroniza automáticamente.
+Se configuran en **App settings > Secrets**. No subas un `.streamlit/secrets.toml` al repositorio.
+```
+
+### 5. Variables del backend (Render)
+- `OWNER_PASSWORD`: tu contraseña para sincronizar y editar. Usa una larga. Sin ella, la app solo se puede mirar.
+- `SECRET_KEY`: una clave larga y aleatoria. Si falta, tu sesión caduca cada vez que el servidor se reinicia.
+- `FRONTEND_URL`: la dirección de tu app de Streamlit, para volver a ella tras conectar Strava.
+- `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET` y `STRAVA_REDIRECT_URI` (`https://tu-backend.onrender.com/api/v1/auth/strava/callback`).
+- `DATABASE_URL`: la conexión a tu base de datos.
+
+### 6. Pruebas
+```bash
+pip install -r tests/requirements.txt
+pytest tests
 ```

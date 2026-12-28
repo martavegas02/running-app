@@ -6,13 +6,15 @@ Endpoints CRUD: POST, GET, PUT, DELETE
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.security import require_owner
+from app.models.database import Gear
 from app.schemas import GearCreate, GearUpdate, GearResponse
 from app.services.gear_service import GearService
 
-router = APIRouter(prefix="/api/v1/gear", tags=["Gear"])
+router = APIRouter(prefix="/gear", tags=["Gear"])
 
 
-@router.post("/", response_model=GearResponse, status_code=201)
+@router.post("/", response_model=GearResponse, status_code=201, dependencies=[Depends(require_owner)])
 async def create_gear(gear: GearCreate, db: Session = Depends(get_db)):
     """
     Crear un nuevo equipo (zapatillas, bicicleta, etc.).
@@ -22,7 +24,7 @@ async def create_gear(gear: GearCreate, db: Session = Depends(get_db)):
     - **gear_type**: Tipo de equipo: shoes, bike, helmet, etc. (requerido)
     - **brand**: Marca (opcional)
     - **model**: Modelo (opcional)
-    - **primary**: Si es el equipo predeterminado (default: False)
+    - **is_primary**: Si es el equipo predeterminado (default: False)
     - **retired**: Si está retirado (default: False)
     """
     try:
@@ -32,7 +34,7 @@ async def create_gear(gear: GearCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/", response_model=list[GearResponse])
+@router.get("/", response_model=list[GearResponse], dependencies=[Depends(require_owner)])
 async def get_all_gear(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
@@ -95,7 +97,7 @@ async def get_user_primary_gear(user_id: int, db: Session = Depends(get_db)):
     return gear
 
 
-@router.put("/{gear_id}", response_model=GearResponse)
+@router.put("/{gear_id}", response_model=GearResponse, dependencies=[Depends(require_owner)])
 async def update_gear(
     gear_id: int,
     gear_update: GearUpdate,
@@ -112,7 +114,7 @@ async def update_gear(
     return gear
 
 
-@router.delete("/{gear_id}", status_code=204)
+@router.delete("/{gear_id}", status_code=204, dependencies=[Depends(require_owner)])
 async def delete_gear(gear_id: int, db: Session = Depends(get_db)):
     """
     Eliminar un equipo.
@@ -127,7 +129,7 @@ async def delete_gear(gear_id: int, db: Session = Depends(get_db)):
     return None
 
 
-@router.post("/{gear_id}/retire", response_model=GearResponse)
+@router.post("/{gear_id}/retire", response_model=GearResponse, dependencies=[Depends(require_owner)])
 async def retire_gear(gear_id: int, db: Session = Depends(get_db)):
     """
     Marcar un equipo como retirado (sin eliminar datos históricos).
@@ -156,8 +158,8 @@ async def get_gear_usage(gear_id: int, db: Session = Depends(get_db)):
     return usage
 
 
-@router.get("/stats/count", response_model=dict)
+@router.get("/stats/count", response_model=dict, dependencies=[Depends(require_owner)])
 async def get_gear_count(db: Session = Depends(get_db)):
     """Obtener el número total de equipo registrado."""
-    count = db.query(GearService.Gear).count()
+    count = db.query(Gear).count()
     return {"total_gear": count}

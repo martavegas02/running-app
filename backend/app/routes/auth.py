@@ -1,223 +1,42 @@
 """
-Routes - Autenticación OAuth con Strava
-Endpoints: /auth/strava/login, /auth/strava/callback, /auth/refresh, /auth/me
+Routes - Autenticación
+- Visitantes: /auth/simple-login devuelve el perfil público del atleta.
+- Dueña: /auth/owner-login da un token para sincronizar y editar.
+- Strava: /auth/strava/login y /auth/strava/callback vinculan la cuenta.
 """
-import secrets
+import asyncio
+import os
+from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import OWNER_SCOPE, check_owner_password, require_owner
 from app.models.database import User
+from app.schemas import PublicUserResponse, UserResponse
 from app.services.auth_service import AuthService
-from app.schemas import UserResponse
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
-# Para almacenar estados CSRF en memoria (en producción usar Redis)
-csrf_states = set()
+OWNER_SESSION = timedelta(hours=12)
+STRAVA_STATE_SCOPE = "strava-state"
 
 
-@router.get("/strava/login")
-async def strava_login():
-    """
-    Inicia el flujo de autenticación OAuth con Strava
-    
-    Redirige al usuario a Strava para autorización
-    """
-    state = secrets.token_urlsafe(32)
-    csrf_states.add(state)
-    
-    oauth_url = AuthService.get_strava_oauth_url(state=state)
-    
-    return {
-        "message": "Redirige a esta URL para autenticarte con Strava",
-        "oauth_url": oauth_url,
-    }
+def callback_url(request: Request) -> str:
+    """Dirección a la que vuelve Strava: la configurada o la de esta misma web."""
+    configured = os.getenv("STRAVA_REDIRECT_URI")
+    if configured:
+        return configured
+    scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return f"{scheme}://{request.url.netloc}{request.url_for('strava_callback').path}"
 
 
-@router.get("/strava/callback")
-async def strava_callback(
-    code: str = Query(..., description="Código de autorización de Strava"),
-    state: str = Query(..., description="Token CSRF para validación"),
-    db: Session = Depends(get_db),
-):
-    """
-    Callback de Strava después de autorización
-    
-    Intercambia el código por tokens y crea/actualiza el usuario
-    
-    Args:
-        code: Código de autorización
-        state: Token CSRF para validación
-        db: Sesión de base de datos
-        
-    Returns:
-        Access token JWT y datos del usuario
-        
-    Raises:
-        HTTPException 400: Si la validación falla
-        HTTPException 500: Si hay error en Strava
-    """
-    # Validar estado CSRF
-    if state not in csrf_states:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid state token. Posible ataque CSRF",
-        )
-    
-    csrf_states.discard(state)
-    
-    try:
-        # Intercambiar código por tokens
-        tokens = await AuthService.exchange_code_for_token(code)
-        
-        # Obtener datos del atleta
-        athlete_data = await AuthService.get_athlete_data(tokens["access_token"])
-        
-        # Crear o actualizar usuario
-        user = AuthService.create_or_update_user(db, athlete_data, tokens)
-        
-        # Crear JWT token
-        access_token = AuthService.create_access_token(
-            data={"sub": str(user.id), "user_id": user.id}
-        )
-        
-        return {
-            "access_token": access_token,
-            "token_type": "bearer",
-            "user": UserResponse.from_orm(user),
-            "message": "Autenticación exitosa",
-        }
-        
-    except ValueError as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error durante autenticación: {str(e)}",
-        )
-
-
-@router.post("/refresh")
-async def refresh_access_token(
-    user_id: int = Query(..., description="ID del usuario"),
-    db: Session = Depends(get_db),
-):
-    """
-    Refresca el token de acceso JWT
-    
-    También refresca el token de Strava si ha expirado
-    
-    Args:
-        user_id: ID del usuario
-        db: Sesión de base de datos
-        
-    Returns:
-        Nuevo access token JWT
-        
-    Raises:
-        HTTPException 404: Si el usuario no existe
-    """
-    user = db.query(User).filter_by(id=user_id).first()
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-    
-    # Refrescar token de Strava si es necesario
-    new_strava_token = await AuthService.refresh_strava_token(db, user_id)
-    
-    # Crear nuevo JWT
-    access_token = AuthService.create_access_token(
-        data={"sub": str(user.id), "user_id": user.id}
-    )
-    
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "strava_token_refreshed": new_strava_token is not None,
-    }
-
-
-@router.get("/me", response_model=UserResponse)
-async def get_current_user(
-    user_id: int = Query(..., description="ID del usuario desde JWT"),
-    db: Session = Depends(get_db),
-):
-    """
-    Obtiene datos del usuario autenticado
-    
-    Args:
-        user_id: ID del usuario (obtenido del JWT)
-        db: Sesión de base de datos
-        
-    Returns:
-        Datos del usuario autenticado
-        
-    Raises:
-        HTTPException 404: Si el usuario no existe
-    """
-    user = db.query(User).filter_by(id=user_id).first()
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-    
-    return user
-
-
-@router.post("/logout")
-async def logout():
-    """
-    Endpoint para logout (invalida el token en el cliente)
-    
-    En un cliente, simplemente descartar el token JWT
-    """
-    return {
-        "message": "Desconectado exitosamente",
-        "action": "Elimina el token JWT del cliente",
-    }
-
-
-@router.get("/strava/token-status")
-async def check_strava_token_status(
-    user_id: int = Query(..., description="ID del usuario"),
-    db: Session = Depends(get_db),
-):
-    """
-    Verifica el estado del token de Strava
-    
-    Args:
-        user_id: ID del usuario
-        db: Sesión de base de datos
-        
-    Returns:
-        Estado del token (válido, expirado, etc.)
-        
-    Raises:
-        HTTPException 404: Si el usuario no existe
-    """
-    from datetime import datetime
-    
-    user = db.query(User).filter_by(id=user_id).first()
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-    
-    if not user.strava_access_token:
-        return {
-            "status": "no_token",
-            "message": "No hay token de Strava vinculado",
-        }
-    
-    expires_at = user.strava_token_expires_at
-    is_expired = expires_at and expires_at <= datetime.utcnow()
-    
-    return {
-        "status": "expired" if is_expired else "valid",
-        "expires_at": expires_at,
-        "scope": user.strava_scope,
-        "has_refresh_token": bool(user.strava_refresh_token),
-    }
+class OwnerLogin(BaseModel):
+    password: str
 
 
 @router.post("/simple-login")
@@ -226,34 +45,97 @@ async def simple_login(
     db: Session = Depends(get_db),
 ):
     """
-    Login simple - valida que el usuario existe (para Streamlit)
-    
-    Args:
-        username: Nombre de usuario
-        db: Sesión de base de datos
-        
-    Returns:
-        Datos del usuario si existe
-        
-    Raises:
-        HTTPException 401: Si el usuario no existe
+    Devuelve el perfil público del atleta. No da permiso para cambiar nada.
+
+    Si el nombre no existe pero solo hay un atleta registrado, devuelve ese.
     """
     user = db.query(User).filter_by(username=username).first()
-    
+
     if not user:
-        raise HTTPException(
-            status_code=401,
-            detail=f"Usuario '{username}' no encontrado"
-        )
-    
-    # Crear JWT token
-    access_token = AuthService.create_access_token(
-        data={"sub": str(user.id), "user_id": user.id}
-    )
-    
+        users = db.query(User).limit(2).all()
+        if len(users) != 1:
+            raise HTTPException(status_code=404, detail="Atleta no encontrado")
+        user = users[0]
+
+    return {"user": PublicUserResponse.model_validate(user)}
+
+
+@router.post("/owner-login")
+async def owner_login(login: OwnerLogin):
+    """Cambia la contraseña de la dueña por un token válido durante 12 horas."""
+    if not check_owner_password(login.password):
+        await asyncio.sleep(1)  # Frena los intentos de adivinarla
+        raise HTTPException(status_code=401, detail="Contraseña incorrecta")
+
     return {
-        "access_token": access_token,
+        "access_token": AuthService.create_access_token(
+            {"scope": OWNER_SCOPE}, expires_delta=OWNER_SESSION
+        ),
         "token_type": "bearer",
-        "user": UserResponse.from_orm(user),
-        "message": "Inicio de sesión exitoso",
+    }
+
+
+@router.get("/strava/login", dependencies=[Depends(require_owner)])
+async def strava_login(request: Request):
+    """Devuelve la dirección de Strava para vincular la cuenta de la dueña."""
+    if not os.getenv("STRAVA_CLIENT_ID") or not os.getenv("STRAVA_CLIENT_SECRET"):
+        raise HTTPException(status_code=503, detail="Falta configurar Strava en el servidor")
+
+    # El estado va firmado, así sigue siendo válido aunque el servidor se reinicie
+    state = AuthService.create_access_token(
+        {"scope": STRAVA_STATE_SCOPE}, expires_delta=timedelta(minutes=10)
+    )
+    return {"oauth_url": AuthService.get_strava_oauth_url(callback_url(request), state)}
+
+
+@router.get("/strava/callback")
+async def strava_callback(
+    state: str = Query(..., description="Estado firmado por /strava/login"),
+    code: Optional[str] = Query(None, description="Código de autorización de Strava"),
+    db: Session = Depends(get_db),
+):
+    """Strava vuelve aquí tras la autorización; guarda la cuenta y regresa a la app."""
+    payload = AuthService.verify_token(state)
+    if not payload or payload.get("scope") != STRAVA_STATE_SCOPE:
+        raise HTTPException(status_code=400, detail="El enlace de Strava ha caducado")
+
+    connected = False
+    if code:  # Sin código, la persona ha cancelado en Strava
+        try:
+            tokens = await AuthService.exchange_code_for_token(code)
+            athlete = await AuthService.get_athlete_data(tokens["access_token"])
+            AuthService.create_or_update_user(db, athlete, tokens)
+            connected = True
+        except Exception as e:
+            print(f"ERROR vinculando Strava: {e}")
+
+    # Sin FRONTEND_URL, la pantalla está en esta misma dirección
+    frontend_url = os.getenv("FRONTEND_URL", "").rstrip("/")
+    return RedirectResponse(f"{frontend_url}/?strava={'ok' if connected else 'error'}")
+
+
+@router.get("/me", response_model=UserResponse, dependencies=[Depends(require_owner)])
+async def get_current_user(user_id: int = Query(...), db: Session = Depends(get_db)):
+    """Datos completos del atleta."""
+    user = db.query(User).filter_by(id=user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    return user
+
+
+@router.get("/strava/token-status", dependencies=[Depends(require_owner)])
+async def check_strava_token_status(user_id: int = Query(...), db: Session = Depends(get_db)):
+    """Estado de la conexión con Strava."""
+    user = db.query(User).filter_by(id=user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    if not user.strava_access_token:
+        return {"status": "no_token", "message": "No hay token de Strava vinculado"}
+
+    expires_at = user.strava_token_expires_at
+    return {
+        "status": "expired" if expires_at and expires_at <= datetime.utcnow() else "valid",
+        "expires_at": expires_at,
+        "scope": user.strava_scope,
+        "has_refresh_token": bool(user.strava_refresh_token),
     }

@@ -7,9 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import require_owner
 from app.services.sync_service import SyncService
 
-router = APIRouter(prefix="/sync", tags=["Synchronization"])
+router = APIRouter(prefix="/sync", tags=["Synchronization"], dependencies=[Depends(require_owner)])
 
 
 @router.post("/activities")
@@ -36,7 +37,7 @@ async def sync_activities(
         
     Raises:
         HTTPException 404: Si el usuario no existe
-        HTTPException 401: Si no tiene token de Strava vinculado
+        HTTPException 409: Si no tiene token de Strava vinculado
         HTTPException 500: Si hay error en Strava API
         
     Examples:
@@ -56,14 +57,18 @@ async def sync_activities(
         
         return {
             **result,
-            "message": "Sincronización completada exitosamente",
+            "message": (
+                "Sincronización completada exitosamente"
+                if result["status"] == "success"
+                else "Sincronización incompleta: algunas actividades han fallado"
+            ),
         }
         
     except ValueError as e:
         if "no encontrado" in str(e).lower():
             raise HTTPException(status_code=404, detail=str(e))
         elif "token" in str(e).lower():
-            raise HTTPException(status_code=401, detail=str(e))
+            raise HTTPException(status_code=409, detail=str(e))
         else:
             raise HTTPException(status_code=500, detail=str(e))
     except Exception as e:
@@ -236,6 +241,8 @@ async def get_sync_status(
             "needs_refresh": needs_refresh,
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=500,

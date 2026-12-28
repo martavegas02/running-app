@@ -6,13 +6,15 @@ Endpoints CRUD: POST, GET, PUT, DELETE
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.security import require_owner
+from app.models.database import Activity
 from app.schemas import ActivityCreate, ActivityResponse
 from app.services.activity_service import ActivityService
 
-router = APIRouter(prefix="/api/v1/activities", tags=["Activities"])
+router = APIRouter(prefix="/activities", tags=["Activities"])
 
 
-@router.post("/", response_model=ActivityResponse, status_code=201)
+@router.post("/", response_model=ActivityResponse, status_code=201, dependencies=[Depends(require_owner)])
 async def create_activity(activity: ActivityCreate, db: Session = Depends(get_db)):
     """
     Crear una nueva actividad.
@@ -32,7 +34,7 @@ async def create_activity(activity: ActivityCreate, db: Session = Depends(get_db
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/", response_model=list[ActivityResponse])
+@router.get("/", response_model=list[ActivityResponse], dependencies=[Depends(require_owner)])
 async def get_activities(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
@@ -48,7 +50,7 @@ async def get_activities(
     return activities
 
 
-@router.get("/{activity_id}", response_model=ActivityResponse)
+@router.get("/{activity_id}", response_model=ActivityResponse, dependencies=[Depends(require_owner)])
 async def get_activity(activity_id: int, db: Session = Depends(get_db)):
     """
     Obtener una actividad por ID.
@@ -61,7 +63,7 @@ async def get_activity(activity_id: int, db: Session = Depends(get_db)):
     return activity
 
 
-@router.get("/by-strava/{strava_id}", response_model=ActivityResponse)
+@router.get("/by-strava/{strava_id}", response_model=ActivityResponse, dependencies=[Depends(require_owner)])
 async def get_activity_by_strava_id(strava_id: int, db: Session = Depends(get_db)):
     """
     Obtener una actividad por strava_id.
@@ -74,7 +76,12 @@ async def get_activity_by_strava_id(strava_id: int, db: Session = Depends(get_db
     return activity
 
 
-@router.get("/user/{user_id}", response_model=list[ActivityResponse])
+@router.get(
+    "/user/{user_id}",
+    response_model=list[ActivityResponse],
+    # Ruta pública: no se muestran datos de salud ni la descripción
+    response_model_exclude={"__all__": {"average_heart_rate", "max_heart_rate", "description"}},
+)
 async def get_user_activities(
     user_id: int,
     skip: int = Query(0, ge=0),
@@ -100,7 +107,7 @@ async def get_user_activities(
     return activities
 
 
-@router.put("/{activity_id}", response_model=ActivityResponse)
+@router.put("/{activity_id}", response_model=ActivityResponse, dependencies=[Depends(require_owner)])
 async def update_activity(
     activity_id: int,
     activity_data: dict,
@@ -117,7 +124,7 @@ async def update_activity(
     return activity
 
 
-@router.delete("/{activity_id}", status_code=204)
+@router.delete("/{activity_id}", status_code=204, dependencies=[Depends(require_owner)])
 async def delete_activity(activity_id: int, db: Session = Depends(get_db)):
     """
     Eliminar una actividad.
@@ -146,8 +153,8 @@ async def get_user_activity_stats(user_id: int, db: Session = Depends(get_db)):
     return stats
 
 
-@router.get("/stats/count", response_model=dict)
+@router.get("/stats/count", response_model=dict, dependencies=[Depends(require_owner)])
 async def get_activities_count(db: Session = Depends(get_db)):
     """Obtener el número total de actividades en la BD."""
-    count = db.query(ActivityService.Activity).count()
+    count = db.query(Activity).count()
     return {"total_activities": count}
