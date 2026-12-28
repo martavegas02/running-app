@@ -188,3 +188,19 @@ def test_vercel_storage_wins_over_an_old_address():
 
 def test_health_reports_database(client):
     assert client.get(f"{API}/health").json()["database"] == "ok"
+
+
+def test_vercel_ignores_old_addresses(client, owner, monkeypatch):
+    monkeypatch.setenv("STRAVA_REDIRECT_URI", "http://localhost:8000/auth/strava/callback")
+    monkeypatch.setenv("FRONTEND_URL", "http://localhost:8501")
+
+    def addresses():
+        headers = {**owner, "host": "mi-web.vercel.app", "x-forwarded-proto": "https"}
+        url = client.get(f"{API}/auth/strava/login", headers=headers).json()["oauth_url"]
+        query = parse_qs(urlparse(url).query)
+        back = client.get(f"{API}/auth/strava/callback", params={"state": query["state"][0]}, follow_redirects=False)
+        return query["redirect_uri"][0], back.headers["location"]
+
+    assert addresses() == ("http://localhost:8000/auth/strava/callback", "http://localhost:8501/?strava=error")
+    monkeypatch.setenv("VERCEL", "1")
+    assert addresses() == ("https://mi-web.vercel.app/api/v1/auth/strava/callback", "/?strava=error")
